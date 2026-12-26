@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="cs">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#101827">
+<title>BCool Cyber Scanner</title>
+<style>
+:root{color-scheme:dark;--bg:#101827;--panel:#192438;--line:#30415d;--text:#eef4ff;--muted:#a9b8ce;--accent:#69e0c0}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:16px system-ui, sans-serif}
+main{max-width:760px;margin:auto;padding:22px 16px 40px}
+h1{font-size:27px;margin:0 0 6px}.sub{color:var(--muted);margin:0 0 20px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:16px;margin:14px 0}
+button{width:100%;border:0;border-radius:12px;padding:14px;margin:6px 0;background:var(--accent);color:#082019;font-weight:750;font-size:16px}
+button.secondary{background:#2b3b56;color:var(--text)}button:disabled{opacity:.5}
+#status{white-space:pre-wrap;color:var(--accent);font-size:14px}
+.small{color:var(--muted);font-size:13px;line-height:1.5}
+.item{border-top:1px solid var(--line);padding:12px 0;overflow-wrap:anywhere}
+.uuid{font-family:ui-monospace,monospace;font-size:13px;color:#c5d6ef}
+.read{width:auto;padding:8px 12px;font-size:13px;margin:8px 6px 0 0}
+.value{color:var(--accent);font-family:ui-monospace,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
+footer{color:var(--muted);font-size:12px;margin-top:22px}
+</style>
+</head>
+<body>
+<main>
+  <h1>⌚ BCool Cyber Scanner</h1>
+  <p class="sub">Diagnostika Bluetooth LE · verze 1.0</p>
+  <section class="card">
+    <p id="status">Připraveno. Zapni Bluetooth a měj hodinky poblíž.</p>
+    <button id="connect">Najít a připojit BCool 1</button>
+    <button id="disconnect" class="secondary" disabled>Odpojit</button>
+    <p class="small">Po klepnutí vyber v systémovém okně zařízení „LAMAXBcool…“. Pokud se nezobrazí, zkus hodinky probudit a přiblížit k telefonu.</p>
+  </section>
+  <section class="card">
+    <h2>Služby a charakteristiky</h2>
+    <div id="results" class="small">Zatím nejsou načtená žádná data.</div>
+  </section>
+  <section class="card">
+    <h2>Export</h2>
+    <button id="export" class="secondary" disabled>Stáhnout výsledky jako TXT</button>
+    <p class="small">Stránka pouze zobrazuje služby a čte charakteristiky označené READ. Nic do hodinek nezapisuje a neaktualizuje firmware.</p>
+  </section>
+  <footer>Vyžaduje podporovaný prohlížeč a zabezpečené připojení HTTPS. Web Bluetooth nemusí být dostupný ve všech telefonech/prohlížečích.</footer>
+</main>
+<script>
+const statusEl=document.querySelector('#status');
+const results=document.querySelector('#results');
+const connectBtn=document.querySelector('#connect');
+const disconnectBtn=document.querySelector('#disconnect');
+const exportBtn=document.querySelector('#export');
+let device=null, server=null, report=[];
+const optionalServices=[
+ '00006287-3c17-d293-8e48-14fe2e4da212',
+ '000001ff-3c17-d293-8e48-14fe2e4da212',
+ '00000d0f-0000-1000-8000-00805f9b34fb',
+ 'generic_access','device_information'
+];
+function log(s){report.push(s)}
+function hex(buf){return [...new Uint8Array(buf)].map(x=>x.toString(16).padStart(2,'0').toUpperCase()).join(' ')}
+function addText(parent,tag,cls,text){const e=document.createElement(tag);if(cls)e.className=cls;e.textContent=text;parent.appendChild(e);return e}
+function props(c){let a=[];for(const k of ['read','write','writeWithoutResponse','notify','indicate','authenticatedSignedWrites'])if(c.properties[k])a.push(k.toUpperCase());return a.join(', ')||'none'}
+async function connect(){
+ if(!navigator.bluetooth){statusEl.textContent='Web Bluetooth není dostupný. Otevři stránku v Google Chrome přes HTTPS.';return}
+ try{
+  statusEl.textContent='Vyber hodinky v systémovém okně…';
+  device=await navigator.bluetooth.requestDevice({acceptAllDevices:true,optionalServices});
+  device.addEventListener('gattserverdisconnected',()=>{statusEl.textContent='Hodinky odpojeny.';disconnectBtn.disabled=true;});
+  statusEl.textContent='Připojuji se k '+(device.name||'zařízení')+'…';
+  server=await device.gatt.connect();
+  disconnectBtn.disabled=false;
+  report=[`Zařízení: ${device.name||'neznámé'}`,`ID: ${device.id}`];
+  results.replaceChildren();
+  addText(results,'p','',`Připojeno: ${device.name||'neznámé'} (${device.id})`);
+  const services=await server.getPrimaryServices();
+  log(`Počet služeb: ${services.length}`);
+  for(const s of services){
+    const block=addText(results,'div','item','');
+    addText(block,'div','', 'SERVICE');
+    addText(block,'div','uuid',s.uuid);log(`\nSERVICE ${s.uuid}`);
+    let chars=[];
+    try{chars=await s.getCharacteristics()}catch(e){addText(block,'p','small','Charakteristiky nelze načíst: '+e.message);continue}
+    for(const c of chars){
+      const row=addText(block,'div','item','');
+      addText(row,'div','uuid',c.uuid);
+      addText(row,'div','small','Vlastnosti: '+props(c));
+      log(`  CHAR ${c.uuid} [${props(c)}]`);
+      if(c.properties.read){
+        const b=addText(row,'button','read','Přečíst');
+        b.addEventListener('click',async()=>{
+          b.disabled=true;
+          try{
+            const v=await c.readValue();const val=hex(v.buffer.slice(v.byteOffset,v.byteOffset+v.byteLength));
+            let out=row.querySelector('.value');if(!out)out=addText(row,'div','value','');
+            out.textContent=val||'(prázdná hodnota)';
+            log(`    READ ${c.uuid}: ${val}`);
+          }catch(e){let out=row.querySelector('.value');if(!out)out=addText(row,'div','value','');out.textContent='Čtení selhalo: '+e.message;log(`    READ ${c.uuid}: ERROR ${e.message}`)}
+          b.disabled=false;exportBtn.disabled=false;
+        });
+      }
+    }
+  }
+  statusEl.textContent=`Hotovo. Nalezeno ${services.length} služeb. Rozklikni Přečíst u charakteristik READ.`;
+  exportBtn.disabled=false;
+ }catch(e){
+  statusEl.textContent='Nepodařilo se připojit: '+e.message;
+ }
+}
+connectBtn.addEventListener('click',connect);
+disconnectBtn.addEventListener('click',()=>{if(device?.gatt?.connected)device.gatt.disconnect();});
+exportBtn.addEventListener('click',()=>{
+ const blob=new Blob([report.join('\n')],{type:'text/plain;charset=utf-8'});
+ const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='bcool-scan.txt';a.click();URL.revokeObjectURL(a.href);
+});
+</script>
+</body>
+</html>
